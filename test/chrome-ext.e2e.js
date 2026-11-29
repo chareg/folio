@@ -315,7 +315,7 @@ function serve() {
     warm(await screenAt(...await centre(".kix-canvas-tile-content", 0.2, 0.65)));
   });
   await step("canvas document: the mouse wheel still scrolls the editor", async () => {
-    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-folio-target")), "body");
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-folio-target")), "split");
     await page.mouse.move(600, 500);
     await page.mouse.wheel(0, 400);
     await page.waitForTimeout(600);

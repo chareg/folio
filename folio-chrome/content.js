@@ -71,7 +71,11 @@
   // ---------------------------------------------------------------- watching the page
 
   const observer = new MutationObserver((records) => {
-    if (pageOn) for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) pendingMedia.push(n);
+    if (pageOn) for (const r of records) for (const n of r.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      pendingMedia.push(n);
+      if (splitEls.has(r.target)) paintChild(n);   // before it's ever drawn unthemed
+    }
     queueScan();
   });
   observer.observe(docEl, { childList: true, subtree: true });
@@ -85,7 +89,7 @@
   // Canvases that repaint in place (an editor as you type) don't change any attribute; look at
   // the visible ones every couple of seconds and re-check those whose picture changed.
   setInterval(() => {
-    if (pageOn) chooseTarget();
+    if (pageOn) updateSplit();
     if (!active && !pageOn) return;
     for (const [c, st] of tracked) {
       if (!st.doneFp || document.hidden) continue;
@@ -171,6 +175,8 @@
 
   function classifyMedia(el) {
     const tag = el.tagName;
+    // Split ancestors are recoloured by hand (see updateSplit); never treat them as pictures or bars.
+    if (splitEls.has(el)) { el.classList.remove("folio-media", "folio-keep"); return; }
     let keep = false;
     if (tag === "VIDEO" || tag === "IFRAME" || tag === "EMBED" || tag === "OBJECT" || tag === "FRAME") keep = true;
     else if (tag === "CANVAS") {
@@ -222,27 +228,83 @@
     };
     const lum = ([r, g, b]) => (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255;
     const mid = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-    chooseTarget();
+    updateSplit();
     const was = alreadyDark;
     alreadyDark = lum(bgOf(mid && mid.closest("body") ? mid : document.body)) < 0.35 && lum(bgOf(document.body)) < 0.5;
     if (was !== alreadyDark) apply();
   }
 
-  // Where the page filter goes. A filter on <html> keeps fixed headers fixed on ordinary pages,
-  // but in web apps whose own panels scroll (Google Docs, Gmail) Chrome then stops the mouse
-  // wheel from scrolling them. Those apps never scroll the document itself, so for them the
-  // filter goes on <body>, where it costs nothing.
-  function chooseTarget() {
-    const body = document.body, se = document.scrollingElement || docEl;
-    if (!body) return;
-    const app = se.scrollHeight <= innerHeight + 1 && se.scrollWidth <= innerWidth + 1 &&
-      body.getBoundingClientRect().height >= innerHeight - 2;   // the app fills the window
-    const want = app ? "body" : "html";
-    if (docEl.getAttribute("data-folio-target") !== want) docEl.setAttribute("data-folio-target", want);
-    const bg = getComputedStyle(body).backgroundColor;
-    const a = /rgba\(.*,\s*([\d.]+)\)$/.exec(bg) || /\/\s*([\d.]+)\)$/.exec(bg);
-    const clear = bg === "transparent" || (a && parseFloat(a[1]) < 0.5);
-    docEl.toggleAttribute("data-folio-clear-body", !!clear);
+  // Where the page filter goes. One filter on <html> is cheapest and keeps fixed headers fixed,
+  // but Chrome's mouse wheel gets stuck on panels that scroll inside a filtered element (Google
+  // Docs' editor, Gmail's lists, chat panes). So when a page has big inner scrolling panels, the
+  // filter "splits": the panels and their ancestors stay unfiltered (their own backgrounds are
+  // recoloured to match), and every other child of them gets the filter instead. Wheel
+  // scrolling then never crosses a filter.
+  let splitEls = new Set();
+  const origBg = new WeakMap();
+  const SKIP_TAGS = /^(SCRIPT|STYLE|LINK|META|TEMPLATE|NOSCRIPT|TITLE|HEAD|BASE)$/;
+
+  function findScrollers() {
+    const out = new Set(), area = innerWidth * innerHeight;
+    for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.25, 0.5, 0.8]) {
+      for (let el = document.elementFromPoint(innerWidth * fx, innerHeight * fy); el && el !== document.body && el !== docEl; el = el.parentElement) {
+        if (out.has(el)) break;
+        const cs = getComputedStyle(el);
+        if (!/(auto|scroll|overlay)/.test(cs.overflowY + " " + cs.overflowX)) continue;
+        if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) continue;
+        if (el.clientWidth * el.clientHeight >= area * 0.12) out.add(el);
+      }
+    }
+    return [...out];
+  }
+
+  function paintChild(c) {
+    if (c.nodeType !== 1 || SKIP_TAGS.test(c.tagName) || c === styleEl || c === svgEl || splitEls.has(c)) return;
+    c.classList.add("folio-paint");
+  }
+
+  function mapColor(css) {
+    const m = /rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[,/ ]+([\d.]+))?/.exec(css || "");
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+    if (a < 0.05) return null;
+    const M = F.filterSpec(F.PALETTES[settings.palette]).matrix.split(/\s+/).map(Number);
+    const c = [+m[1] / 255, +m[2] / 255, +m[3] / 255];
+    const o = [0, 1, 2].map((r) => Math.round(255 * Math.min(1, Math.max(0, M[r * 5] * c[0] + M[r * 5 + 1] * c[1] + M[r * 5 + 2] * c[2] + M[r * 5 + 4]))));
+    return `rgb(${o.join(" ")} / ${a})`;
+  }
+
+  function updateSplit() {
+    if (!pageOn || !document.body) return;
+    const scrollers = findScrollers();
+    const next = new Set();
+    for (const sc of scrollers) for (let e = sc; e && e.nodeType === 1; e = e.parentElement) next.add(e);
+    for (const e of splitEls) {
+      if (next.has(e)) continue;
+      e.classList.remove("folio-split");
+      e.style.removeProperty("--folio-split-bg");
+      for (const c of e.children) c.classList.remove("folio-paint");
+    }
+    splitEls = next;
+    docEl.setAttribute("data-folio-target", next.size ? "split" : "html");
+    for (const e of next) {
+      if (!origBg.has(e)) origBg.set(e, getComputedStyle(e).backgroundColor);
+      e.classList.add("folio-split");
+      e.classList.remove("folio-media", "folio-keep");
+      const bg = mapColor(origBg.get(e));
+      if (bg) e.style.setProperty("--folio-split-bg", bg); else e.style.removeProperty("--folio-split-bg");
+      for (const c of e.children) { if (next.has(c)) c.classList.remove("folio-paint"); else paintChild(c); }
+    }
+  }
+
+  function clearSplit() {
+    for (const e of splitEls) {
+      e.classList.remove("folio-split");
+      e.style.removeProperty("--folio-split-bg");
+      for (const c of e.children) c.classList.remove("folio-paint");
+    }
+    splitEls = new Set();
+    docEl.removeAttribute("data-folio-target");
   }
 
   // ---------------------------------------------------------------- switching on and off
@@ -260,7 +322,7 @@
     if (!wantPage && pageOn) switchOffPage();
     if (!wantPdf && !wantPage) { removeInjected(); return; }
     writeStyle();
-    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; chooseTarget(); docEl.setAttribute(PAGE_ATTR, settings.palette); }
+    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; docEl.setAttribute(PAGE_ATTR, settings.palette); updateSplit(); }
     if (pageOn) docEl.setAttribute(PAGE_ATTR, settings.palette);
     if (wantPdf) {
       active = true;
@@ -282,8 +344,7 @@
   function switchOffPage() {
     pageOn = false;
     docEl.removeAttribute(PAGE_ATTR);
-    docEl.removeAttribute("data-folio-target");
-    docEl.removeAttribute("data-folio-clear-body");
+    clearSplit();
     for (const [c, st] of tracked) if (st.kind === "page") untrack(c, st);
     for (const el of document.querySelectorAll(".folio-media, .folio-keep")) el.classList.remove("folio-media", "folio-keep");
   }
@@ -327,6 +388,8 @@
     const ref = base + FILTER_ID;
     const mix = (a, b, pct) => `color-mix(in srgb, ${a} ${pct}%, ${b})`;
     const VIEWERS = "#viewerContainer, .pdfViewer, .folio-viewer";
+    // "Under the page filter": the whole page, or inside a filtered child when the filter is split.
+    const CTX = `:is(html[${PAGE_ATTR}]:not([data-folio-target="split"]), html[${PAGE_ATTR}] .folio-paint)`;
     // The colour to paint inside the page filter so it comes out as `hex` on screen.
     const lift = F.inverseMatrix(spec.matrix, 1).split(/\s+/).map(Number);
     const pre = (hex) => {
@@ -353,19 +416,19 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }
 /* Whole-site mode: the page is painted on white and recoloured as one; the window's scrollbar
    sits outside the filter, so it gets Folio's colours directly. */
 html[${PAGE_ATTR}] { scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"}; }
-html[${PAGE_ATTR}]:not([data-folio-target="body"]) {
+html[${PAGE_ATTR}]:not([data-folio-target="split"]) {
   filter: url("${base}folio-page-filter") !important;
   background-color: #fff !important;
 }
-html[${PAGE_ATTR}][data-folio-target="body"] { background-color: ${p.page} !important; }
-html[${PAGE_ATTR}][data-folio-target="body"] > body { filter: url("${base}folio-page-filter") !important; }
-html[${PAGE_ATTR}][data-folio-target="body"][data-folio-clear-body] > body { background-color: #fff !important; }
-html[${PAGE_ATTR}] .folio-media:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
-html[${PAGE_ATTR}] .folio-keep:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-lift-filter") !important; }
-html[${PAGE_ATTR}] * { scrollbar-color: ${pre(p.rule)} ${pre(p.desk)}; }
-html[${PAGE_ATTR}] canvas.folio-photo:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
-html[${PAGE_ATTR}] :is(iframe, frame).folio-media { filter: url("${base}folio-lift-filter") !important; }
-html[${PAGE_ATTR}] :is(${VIEWERS}):not(:is(${VIEWERS}) *) { filter: url("${base}folio-lift-filter") !important; }`;
+html[${PAGE_ATTR}][data-folio-target="split"] { background-color: var(--folio-split-bg, ${p.page}) !important; }
+html[${PAGE_ATTR}] .folio-split { background-color: var(--folio-split-bg) !important; scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"} !important; }
+html[${PAGE_ATTR}] .folio-paint:not(.folio-media, .folio-keep, ${VIEWERS}) { filter: url("${base}folio-page-filter") !important; }
+${CTX} * { scrollbar-color: ${pre(p.rule)} ${pre(p.desk)}; }
+${CTX} .folio-media:not(.folio-paint):not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
+${CTX} .folio-keep:not(.folio-paint):not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-lift-filter") !important; }
+${CTX} canvas.folio-photo:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
+${CTX} :is(iframe, frame).folio-media:not(.folio-paint) { filter: url("${base}folio-lift-filter") !important; }
+${CTX} :is(${VIEWERS}):not(.folio-paint):not(:is(${VIEWERS}) *) { filter: url("${base}folio-lift-filter") !important; }`;
     ensureInjected();
   }
 
