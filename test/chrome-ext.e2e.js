@@ -62,7 +62,7 @@ const SITE = `<!doctype html><html><head><title>Site</title><style>
 // A stand-in for an editor that draws its document on canvas, using Google Docs' class names
 // (kix-*). The page is a canvas tile with text and a photo, with the caret and selection as DOM.
 const DOCS = `<!doctype html><html><head><title>Doc</title><style>
-  body { margin: 0; font: 14px Arial; background: #f9fbfd }
+  html, body { height: 100%; overflow: hidden } body { margin: 0; font: 14px Arial; background: #f9fbfd }
   .docs-toolbar { height: 40px; background: #edf2fa; display: flex; align-items: center; padding: 0 12px; gap: 8px; border-bottom: 1px solid #c7c7c7 }
   .docs-toolbar button { border: 0; background: transparent; padding: 4px 8px; border-radius: 4px; color: #444746 } .docs-toolbar button:hover { background: #dde3ea }
   .kix-appview-editor { position: absolute; top: 41px; bottom: 0; left: 0; right: 0; overflow: auto; background: #f9fbfd }
@@ -313,6 +313,14 @@ function serve() {
     await page.evaluate(() => { const c = document.querySelector("canvas").getContext("2d"); c.drawImage(photo(300, 150), 96, 620); });
     await page.waitForTimeout(3500);
     warm(await screenAt(...await centre(".kix-canvas-tile-content", 0.2, 0.65)));
+  });
+  await step("canvas document: the mouse wheel still scrolls the editor", async () => {
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-folio-target")), "body");
+    await page.mouse.move(600, 500);
+    await page.mouse.wheel(0, 400);
+    await page.waitForTimeout(600);
+    const top = await page.evaluate(() => document.querySelector(".kix-appview-editor").scrollTop);
+    assert.ok(top > 100, `editor scrollTop ${top}`);
   });
   await step("a site that is already dark is left alone", async () => {
     await settings({ whole: { "127.0.0.1": true } });

@@ -85,6 +85,7 @@
   // Canvases that repaint in place (an editor as you type) don't change any attribute; look at
   // the visible ones every couple of seconds and re-check those whose picture changed.
   setInterval(() => {
+    if (pageOn) chooseTarget();
     if (!active && !pageOn) return;
     for (const [c, st] of tracked) {
       if (!st.doneFp || document.hidden) continue;
@@ -221,9 +222,27 @@
     };
     const lum = ([r, g, b]) => (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255;
     const mid = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    chooseTarget();
     const was = alreadyDark;
     alreadyDark = lum(bgOf(mid && mid.closest("body") ? mid : document.body)) < 0.35 && lum(bgOf(document.body)) < 0.5;
     if (was !== alreadyDark) apply();
+  }
+
+  // Where the page filter goes. A filter on <html> keeps fixed headers fixed on ordinary pages,
+  // but in web apps whose own panels scroll (Google Docs, Gmail) Chrome then stops the mouse
+  // wheel from scrolling them. Those apps never scroll the document itself, so for them the
+  // filter goes on <body>, where it costs nothing.
+  function chooseTarget() {
+    const body = document.body, se = document.scrollingElement || docEl;
+    if (!body) return;
+    const app = se.scrollHeight <= innerHeight + 1 && se.scrollWidth <= innerWidth + 1 &&
+      body.getBoundingClientRect().height >= innerHeight - 2;   // the app fills the window
+    const want = app ? "body" : "html";
+    if (docEl.getAttribute("data-folio-target") !== want) docEl.setAttribute("data-folio-target", want);
+    const bg = getComputedStyle(body).backgroundColor;
+    const a = /rgba\(.*,\s*([\d.]+)\)$/.exec(bg) || /\/\s*([\d.]+)\)$/.exec(bg);
+    const clear = bg === "transparent" || (a && parseFloat(a[1]) < 0.5);
+    docEl.toggleAttribute("data-folio-clear-body", !!clear);
   }
 
   // ---------------------------------------------------------------- switching on and off
@@ -241,7 +260,7 @@
     if (!wantPage && pageOn) switchOffPage();
     if (!wantPdf && !wantPage) { removeInjected(); return; }
     writeStyle();
-    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; docEl.setAttribute(PAGE_ATTR, settings.palette); }
+    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; chooseTarget(); docEl.setAttribute(PAGE_ATTR, settings.palette); }
     if (pageOn) docEl.setAttribute(PAGE_ATTR, settings.palette);
     if (wantPdf) {
       active = true;
@@ -263,6 +282,8 @@
   function switchOffPage() {
     pageOn = false;
     docEl.removeAttribute(PAGE_ATTR);
+    docEl.removeAttribute("data-folio-target");
+    docEl.removeAttribute("data-folio-clear-body");
     for (const [c, st] of tracked) if (st.kind === "page") untrack(c, st);
     for (const el of document.querySelectorAll(".folio-media, .folio-keep")) el.classList.remove("folio-media", "folio-keep");
   }
@@ -331,11 +352,14 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }
 
 /* Whole-site mode: the page is painted on white and recoloured as one; the window's scrollbar
    sits outside the filter, so it gets Folio's colours directly. */
-html[${PAGE_ATTR}] {
+html[${PAGE_ATTR}] { scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"}; }
+html[${PAGE_ATTR}]:not([data-folio-target="body"]) {
   filter: url("${base}folio-page-filter") !important;
   background-color: #fff !important;
-  scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"};
 }
+html[${PAGE_ATTR}][data-folio-target="body"] { background-color: ${p.page} !important; }
+html[${PAGE_ATTR}][data-folio-target="body"] > body { filter: url("${base}folio-page-filter") !important; }
+html[${PAGE_ATTR}][data-folio-target="body"][data-folio-clear-body] > body { background-color: #fff !important; }
 html[${PAGE_ATTR}] .folio-media:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
 html[${PAGE_ATTR}] .folio-keep:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-lift-filter") !important; }
 html[${PAGE_ATTR}] * { scrollbar-color: ${pre(p.rule)} ${pre(p.desk)}; }
