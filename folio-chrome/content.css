@@ -1,0 +1,104 @@
+/* Folio Night for pdf.js viewers.
+ * Everything here only applies once the content script has found a pdf.js viewer on the page
+ * and switched Folio on (html[data-folio-night]). The mood's colours arrive as --folio-* variables
+ * from a small style element the script writes, so changing moods is instant. */
+
+/* ---------- pdf.js's own viewer chrome (toolbars, sidebar, menus) ---------- */
+html[data-folio-night] {
+  --main-color: var(--folio-fg) !important;
+  --body-bg-color: var(--folio-desk) !important;
+  --progressBar-color: var(--folio-accent) !important;
+  --progressBar-bg-color: var(--folio-rule) !important;
+  --progressBar-blend-color: var(--folio-accent) !important;
+  --scrollbar-color: var(--folio-rule) !important;
+  --scrollbar-bg-color: var(--folio-desk) !important;
+  --toolbar-icon-bg-color: var(--folio-fg) !important;
+  --toolbar-icon-hover-bg-color: var(--folio-accent) !important;
+  --sidebar-narrow-bg-color: var(--folio-bg) !important;
+  --sidebar-toolbar-bg-color: var(--folio-bg) !important;
+  --toolbar-bg-color: var(--folio-raise) !important;
+  --toolbar-border-color: var(--folio-rule) !important;
+  --toolbar-box-shadow: 0 1px 0 var(--folio-rule) !important;
+  --toolbarSidebar-box-shadow: inset calc(-1px * var(--dir-factor, 1)) 0 0 var(--folio-rule) !important;
+  --button-hover-color: var(--folio-hover) !important;
+  --toggled-btn-color: var(--folio-fg) !important;
+  --toggled-btn-bg-color: var(--folio-accent-soft) !important;
+  --toggled-hover-active-btn-color: var(--folio-accent-soft) !important;
+  --dropdown-btn-bg-color: var(--folio-raise) !important;
+  --separator-color: var(--folio-rule) !important;
+  --field-color: var(--folio-fg) !important;
+  --field-bg-color: var(--folio-bg) !important;
+  --field-border-color: var(--folio-rule) !important;
+  --treeitem-color: var(--folio-fg-soft) !important;
+  --treeitem-bg-color: var(--folio-hover) !important;
+  --treeitem-hover-color: var(--folio-fg) !important;
+  --treeitem-selected-color: var(--folio-fg) !important;
+  --treeitem-selected-bg-color: var(--folio-accent-soft) !important;
+  --thumbnail-hover-color: var(--folio-hover) !important;
+  --thumbnail-selected-color: var(--folio-accent-soft) !important;
+  --doorhanger-bg-color: var(--folio-raise) !important;
+  --doorhanger-border-color: var(--folio-rule) !important;
+  --doorhanger-hover-color: var(--folio-fg) !important;
+  --doorhanger-hover-bg-color: var(--folio-hover) !important;
+  --doorhanger-separator-color: var(--folio-rule) !important;
+  --dialog-button-bg-color: var(--folio-hover) !important;
+  --dialog-button-hover-bg-color: var(--folio-accent-soft) !important;
+  --page-bg-color: var(--folio-page) !important;
+}
+
+/* A full pdf.js viewer document (usually the iframe itself): the whole frame is the desk. */
+html[data-folio-night][data-folio-viewer-doc],
+html[data-folio-night][data-folio-viewer-doc] body {
+  background: var(--folio-desk) !important;
+  color: var(--folio-fg) !important;
+  color-scheme: var(--folio-scheme);
+}
+
+/* ---------- The viewer area: Folio's desk under the pages ---------- */
+html[data-folio-night] :is(#viewerContainer, #outerContainer, #mainContainer, .pdfViewer, .folio-viewer) {
+  background-color: var(--folio-desk) !important;
+  color-scheme: var(--folio-scheme);
+  scrollbar-color: var(--folio-rule) var(--folio-desk);
+}
+html[data-folio-night] #sidebarContent { background-color: var(--folio-bg) !important; }
+html[data-folio-night] :is(#toolbarContainer, #toolbarViewer, .toolbar, #toolbarSidebar, #secondaryToolbar, .findbar) {
+  color: var(--folio-fg);
+}
+
+/* ---------- Pages ---------- */
+html[data-folio-night] :is(.pdfViewer, #viewerContainer, .folio-viewer) .page {
+  background-color: var(--folio-page) !important;
+}
+html[data-folio-night] .pdfViewer.removePageBorders .page,
+html[data-folio-night] .folio-viewer .page {
+  box-shadow: var(--folio-page-shadow) !important;
+}
+html[data-folio-night] .thumbnail .thumbnailImage { background-color: var(--folio-page) !important; }
+
+/* The canvases themselves get Folio's recolouring filter; its rule is written by the script
+ * (the filter has to point at this exact document, even on pages with a <base href>). */
+html[data-folio-night] canvas.folio-photo {
+  position: absolute !important;
+  pointer-events: none !important;
+  margin: 0 !important;
+  max-width: none !important;
+  filter: brightness(var(--folio-photo-dim)) !important;
+}
+
+/* ---------- Text, search and forms on top of the pages ---------- */
+html[data-folio-night] .textLayer ::selection { background: var(--folio-selection) !important; }
+html[data-folio-night] .textLayer .highlight { background-color: var(--folio-highlight) !important; }
+html[data-folio-night] .textLayer .highlight.selected { background-color: var(--folio-highlight-strong) !important; }
+html[data-folio-night] .annotationLayer :is(input, textarea, select) {
+  color: var(--folio-ink) !important;
+  background-color: var(--folio-field) !important;
+  border-color: var(--folio-rule) !important;
+}
+html[data-folio-night] .annotationLayer .popup {
+  background: var(--folio-raise) !important;
+  color: var(--folio-fg) !important;
+  border-color: var(--folio-rule) !important;
+  box-shadow: 0 10px 30px rgb(0 0 0 / .35) !important;
+}
+html[data-folio-night] .page .loadingIcon,
+html[data-folio-night] .page.loadingIcon::after { filter: var(--folio-loading-filter); }
