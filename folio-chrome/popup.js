@@ -36,6 +36,12 @@
     render();
   });
 
+  $("whole").addEventListener("change", (e) => {
+    if (e.target.checked) s.whole[host] = true; else delete s.whole[host];
+    save({ whole: s.whole });
+    render();
+  });
+
   $("photos").addEventListener("change", (e) => { s.photos = e.target.checked; save({ photos: s.photos }); });
   $("everywhere").addEventListener("change", (e) => {
     s.everywhere = e.target.checked;
@@ -47,13 +53,19 @@
 
   function render() {
     const on = host ? F.isOn(s, host) : false;
+    const whole = !!s.whole[host];
+    const mood = F.PALETTES[s.palette].name;
+    $("whole").checked = whole;
+    $("whole").disabled = siteOn.disabled;
+    document.querySelector(".whole").classList.toggle("off", siteOn.disabled || !on);
     if (!siteOn.disabled) {
       siteOn.checked = on;
       const st = $("status");
-      st.classList.toggle("found", found && on);
-      st.textContent = !found
-        ? (on ? "On here. No PDF viewer on this page yet." : "Off for this site.")
-        : (on ? `Theming the PDF viewer in ${F.PALETTES[s.palette].name}.` : "PDF viewer found. Folio is off here.");
+      st.classList.toggle("found", on && (found || whole));
+      st.textContent = !on ? (found ? "PDF viewer found. Folio is off here." : "Off for this site.")
+        : whole ? `Theming this whole site in ${mood}.`
+        : found ? `Theming the PDF viewer in ${mood}.`
+        : "On here. No PDF viewer on this page yet.";
     }
     for (const b of moods.children) b.setAttribute("aria-pressed", String(b.dataset.mood === s.palette));
     $("photos").checked = s.photos;

@@ -1,11 +1,20 @@
-// Folio Night: turns pdf.js viewers dark in Folio's moods.
+// Folio Night: reads pdf.js viewers, and optionally whole websites, in Folio's moods.
 //
-// Runs in every frame (pdf.js viewers often live in an iframe). It stays idle until it spots
-// pdf.js markup (.pdfViewer, #viewerContainer, .textLayer, .canvasWrapper), then:
+// Runs in every frame (pdf.js viewers often live in an iframe).
+//
+// PDF mode stays idle until it spots pdf.js markup (.pdfViewer, #viewerContainer, .textLayer,
+// .canvasWrapper), then:
 //   - themes the viewer chrome and the desk around the pages (content.css),
 //   - recolours each page canvas with Folio's paper/ink filter (palettes.js filterSpec),
 //   - finds photos on each rendered page and lays their original colours back over the
 //     recoloured page, so pictures and logos aren't turned into negatives.
+//
+// Whole-site mode (per site, off by default) puts Folio's paper/ink mapping on the whole page
+// as one GPU filter, then undoes it on photos, video, big canvases and iframes, so they keep
+// their own colours. Pages that are already dark are left alone. pdf.js viewers inside such a
+// page are lifted out of the page filter and keep their own PDF treatment, so nothing is
+// recoloured twice. An iframe themes itself, so its parent lifts the filter off it.
+//
 // It never reads text, never sends page content anywhere, and stores nothing but settings.
 (() => {
   "use strict";
@@ -13,17 +22,21 @@
   window.__folioNight = true;
 
   const F = self.FolioPalettes;
-  const ATTR = "data-folio-night";
+  const ATTR = "data-folio-night";        // PDF mode is on in this document
+  const PAGE_ATTR = "data-folio-page";    // whole-site mode is on in this document
   const VIEWER_SEL = ".pdfViewer, #viewerContainer, .textLayer, .canvasWrapper";
   const PAGE_SEL = ".page, [data-page-number]";
   const SKIP_SEL = ".annotationEditorLayer, .annotationLayer, .folio-photo";
   const FILTER_ID = "folio-night-filter";
+  const MEDIA_MIN = 64;                   // smaller pictures are icons: let them flip with the text
 
   const docEl = document.documentElement;
   const host = topHost();
-  let settings = F.withDefaults();
-  let found = false;
-  let active = false;
+  let settings = null;
+  let found = false;          // this document has a pdf.js viewer
+  let active = false;         // PDF mode is on
+  let pageOn = false;         // whole-site mode is on
+  let alreadyDark = false;    // the site has its own dark look: whole-site mode stays out of the way
   let styleEl = null, svgEl = null;
   let scanQueued = false;
   const tracked = new Map();   // page canvas -> its photo-overlay state
@@ -44,21 +57,47 @@
 
   chrome.storage.sync.get(null, (s) => {
     settings = F.withDefaults(s);
-    scan();
+    apply();
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "sync") return;
     chrome.storage.sync.get(null, (s) => {
       settings = F.withDefaults(s);
       apply();
+      if (changes.photos && active) for (const [c, st] of tracked) schedule(c, st, 0);
     });
   });
 
-  // ---------------------------------------------------------------- finding pdf.js
+  // ---------------------------------------------------------------- watching the page
 
-  const observer = new MutationObserver(queueScan);
+  const observer = new MutationObserver((records) => {
+    if (pageOn) for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) pendingMedia.push(n);
+    queueScan();
+  });
   observer.observe(docEl, { childList: true, subtree: true });
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", queueScan, { once: true });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { checkDark(); queueScan(); }, { once: true });
+  }
+  window.addEventListener("load", () => { checkDark(); queueScan(); }, { once: true });
+  // Pictures only know their size once loaded; sort each one as it arrives.
+  document.addEventListener("load", (e) => { if (pageOn && e.target.tagName === "IMG") classifyMedia(e.target); }, true);
+
+  // Canvases that repaint in place (an editor as you type) don't change any attribute; look at
+  // the visible ones every couple of seconds and re-check those whose picture changed.
+  setInterval(() => {
+    if (!active && !pageOn) return;
+    for (const [c, st] of tracked) {
+      if (!st.doneFp || document.hidden) continue;
+      const r = c.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+      try {
+        const t = thumb.getContext("2d", { willReadFrequently: true });
+        t.clearRect(0, 0, 24, 24);
+        t.drawImage(c, 0, 0, 24, 24);
+        if (Array.prototype.join.call(t.getImageData(0, 0, 24, 24).data, ",") !== st.doneFp) { st.doneFp = ""; schedule(c, st, 0); }
+      } catch (e) { /* unreadable canvas */ }
+    }
+  }, 2000);
 
   function queueScan() {
     if (scanQueued) return;
@@ -67,18 +106,20 @@
   }
 
   function scan() {
-    if (!found) {
-      if (!document.querySelector(VIEWER_SEL)) return;
+    if (!settings) return;
+    if (!found && document.querySelector(VIEWER_SEL)) {
       found = true;
+      markViewer();
       try { chrome.runtime.sendMessage({ type: "folio-found", host }); } catch (e) { /* extension reloaded */ }
       apply();
       return;
     }
+    if (active || pageOn) ensureInjected();
+    if (pageOn) scanMedia();
+    for (const [c, st] of tracked) if (!c.isConnected) untrack(c, st);
     if (!active) return;
-    ensureInjected();
     markViewer();
     for (const c of pageCanvases()) track(c);
-    for (const [c, st] of tracked) if (!c.isConnected) untrack(c, st);
   }
 
   function pageCanvases() {
@@ -93,10 +134,12 @@
     return out;
   }
 
+  function isViewerDoc() {
+    return !!(document.getElementById("outerContainer") || document.getElementById("viewerContainer") && document.getElementById("toolbarContainer"));
+  }
+
   function markViewer() {
-    if (document.getElementById("outerContainer") || document.getElementById("viewerContainer") && document.getElementById("toolbarContainer")) {
-      docEl.setAttribute("data-folio-viewer-doc", "");
-    }
+    if (isViewerDoc()) docEl.setAttribute("data-folio-viewer-doc", "");
     // Custom embeds without pdf.js's own viewer classes: give the pages' container Folio's desk.
     for (const page of document.querySelectorAll(".page")) {
       if (!page.querySelector(".textLayer, .canvasWrapper")) continue;
@@ -105,31 +148,126 @@
     }
   }
 
+  // ---------------------------------------------------------------- whole-site mode: media
+
+  // Which elements keep their own colours under the page filter. Videos, iframes and plugins
+  // always do; pictures and canvases only when they're big enough to be photos rather than icons.
+  // CSS background photos count too (hero banners, avatars, cards).
+  let pendingMedia = [];
+  let mediaScanned = false;
+
+  function scanMedia() {
+    let roots;
+    if (!mediaScanned) { mediaScanned = true; roots = [document.body || docEl]; pendingMedia = []; }
+    else { roots = pendingMedia; pendingMedia = []; }
+    let budget = 6000;
+    for (const root of roots) {
+      if (!root.isConnected) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      for (let el = root; el && budget > 0; el = walker.nextNode(), budget--) classifyMedia(el);
+    }
+  }
+
+  function classifyMedia(el) {
+    const tag = el.tagName;
+    let keep = false;
+    if (tag === "VIDEO" || tag === "IFRAME" || tag === "EMBED" || tag === "OBJECT" || tag === "FRAME") keep = true;
+    else if (tag === "CANVAS") {
+      if (el.classList.contains("folio-photo") || el.classList.contains("folio-page") || el.closest(".pdfViewer, #viewerContainer, .folio-viewer, .canvasWrapper")) return;
+      if (bigEnough(el)) track(el, "page");
+      return;
+    } else if (tag === "IMG" || tag === "PICTURE" || tag === "image") {
+      if (tag === "PICTURE") return;   // its <img> decides
+      keep = bigEnough(el);
+    } else if (el.namespaceURI === "http://www.w3.org/1999/xhtml") {
+      const cs = getComputedStyle(el);
+      const bg = cs.backgroundImage;
+      keep = bg !== "none" && bg.indexOf("url(") !== -1 && bigEnough(el);
+      // Bars, banners and buttons the site already paints dark or in a deep brand colour would
+      // flip into glaring light blocks; they keep their own colours (and their text) instead.
+      const dark = !keep && darkFill(cs.backgroundColor) && el.offsetWidth >= 24 && el.offsetHeight >= 20 && el !== document.body;
+      if (dark) el.classList.add("folio-keep");
+      else if (el.classList.contains("folio-keep")) el.classList.remove("folio-keep");
+    }
+    if (keep) el.classList.add("folio-media");
+    else if (el.classList && el.classList.contains("folio-media")) el.classList.remove("folio-media");
+  }
+
+  function darkFill(c) {
+    const m = /rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[,/ ]+([\d.]+))?/.exec(c);
+    if (!m || (m[4] !== undefined && parseFloat(m[4]) < 0.8)) return false;
+    const r = +m[1], g = +m[2], b = +m[3];
+    const lum = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255, chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    return lum < 0.25 || (chroma > 60 && lum < 0.5);
+  }
+
+  function bigEnough(el) {
+    const w = el.offsetWidth || el.width || el.naturalWidth || 0;
+    const h = el.offsetHeight || el.height || el.naturalHeight || 0;
+    return w >= MEDIA_MIN && h >= MEDIA_MIN;
+  }
+
+  // A site with its own dark look doesn't need us. Look at what's actually behind the middle of
+  // the screen and at the page background; if it's dark, whole-site mode steps aside.
+  function checkDark() {
+    if (!document.body) return;
+    const bgOf = (el) => {
+      for (; el && el.nodeType === 1; el = el.parentElement) {
+        const c = getComputedStyle(el).backgroundColor;
+        const m = /rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[,/ ]+([\d.]+))?/.exec(c);
+        if (m && (m[4] === undefined || parseFloat(m[4]) > 0.5)) return [+m[1], +m[2], +m[3]];
+      }
+      return [255, 255, 255];
+    };
+    const lum = ([r, g, b]) => (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255;
+    const mid = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    const was = alreadyDark;
+    alreadyDark = lum(bgOf(mid && mid.closest("body") ? mid : document.body)) < 0.35 && lum(bgOf(document.body)) < 0.5;
+    if (was !== alreadyDark) apply();
+  }
+
   // ---------------------------------------------------------------- switching on and off
 
   function apply() {
-    const want = found && F.isOn(settings, host);
-    if (found) {
-      try { chrome.runtime.sendMessage({ type: "folio-state", on: want, host }); } catch (e) { /* extension reloaded */ }
+    if (!settings) return;
+    const on = F.isOn(settings, host);
+    const wantPdf = found && on;
+    // A full pdf.js viewer document gets the PDF treatment instead of the page filter.
+    const wantPage = on && !!settings.whole[host] && !alreadyDark && !(found && isViewerDoc());
+    if (found || settings.whole[host]) {
+      try { chrome.runtime.sendMessage({ type: "folio-state", on: wantPdf || wantPage || (on && !found && !!settings.whole[host]), host, found }); } catch (e) { /* extension reloaded */ }
     }
-    if (!want) {
-      if (active) switchOff();
-      return;
-    }
-    active = true;
+    if (!wantPdf && active) switchOffPdf();
+    if (!wantPage && pageOn) switchOffPage();
+    if (!wantPdf && !wantPage) { removeInjected(); return; }
     writeStyle();
-    docEl.setAttribute(ATTR, settings.palette);
+    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; docEl.setAttribute(PAGE_ATTR, settings.palette); }
+    if (pageOn) docEl.setAttribute(PAGE_ATTR, settings.palette);
+    if (wantPdf) {
+      active = true;
+      docEl.setAttribute(ATTR, settings.palette);
+      for (const [c, st] of tracked) schedule(c, st, 0);
+    }
     scan();
-    for (const [c, st] of tracked) schedule(c, st, 0);
   }
 
-  function switchOff() {
+  function switchOffPdf() {
     active = false;
     docEl.removeAttribute(ATTR);
     docEl.removeAttribute("data-folio-viewer-doc");
-    for (const [c, st] of tracked) untrack(c, st);
+    for (const [c, st] of tracked) if (st.kind === "pdf") untrack(c, st);
     for (const el of document.querySelectorAll(".folio-page")) el.classList.remove("folio-page");
     for (const el of document.querySelectorAll(".folio-viewer")) el.classList.remove("folio-viewer");
+  }
+
+  function switchOffPage() {
+    pageOn = false;
+    docEl.removeAttribute(PAGE_ATTR);
+    for (const [c, st] of tracked) if (st.kind === "page") untrack(c, st);
+    for (const el of document.querySelectorAll(".folio-media, .folio-keep")) el.classList.remove("folio-media", "folio-keep");
+  }
+
+  function removeInjected() {
     if (styleEl) styleEl.remove();
     if (svgEl) svgEl.remove();
   }
@@ -137,7 +275,8 @@
   function ensureInjected() {
     if (styleEl && !styleEl.isConnected) docEl.appendChild(styleEl);
     if (svgEl && !svgEl.isConnected) docEl.appendChild(svgEl);
-    if (!docEl.hasAttribute(ATTR)) docEl.setAttribute(ATTR, settings.palette);
+    if (active && !docEl.hasAttribute(ATTR)) docEl.setAttribute(ATTR, settings.palette);
+    if (pageOn && !docEl.hasAttribute(PAGE_ATTR)) docEl.setAttribute(PAGE_ATTR, settings.palette);
   }
 
   function writeStyle() {
@@ -148,20 +287,34 @@
       svgEl = document.createElementNS(NS, "svg");
       svgEl.setAttribute("aria-hidden", "true");
       svgEl.setAttribute("style", "position:absolute!important;width:0!important;height:0!important;overflow:hidden!important;pointer-events:none!important");
+      const f = (id, inner) => `<filter id="${id}" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">${inner}</filter>`;
       svgEl.innerHTML =
-        `<filter id="${FILTER_ID}" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">` +
-        `<feComponentTransfer><feFuncR type="table"/><feFuncG type="table"/><feFuncB type="table"/></feComponentTransfer>` +
-        `<feColorMatrix type="matrix"/></filter>`;
+        f(FILTER_ID, `<feComponentTransfer><feFuncR type="table"/><feFuncG type="table"/><feFuncB type="table"/></feComponentTransfer><feColorMatrix type="matrix" class="pdf"/>`) +
+        f("folio-page-filter", `<feColorMatrix type="matrix" class="page"/>`) +
+        f("folio-media-filter", `<feColorMatrix type="matrix" class="media"/>`) +
+        f("folio-lift-filter", `<feColorMatrix type="matrix" class="lift"/>`);
     }
     for (const fn of svgEl.querySelectorAll("feFuncR, feFuncG, feFuncB")) fn.setAttribute("tableValues", spec.table);
-    svgEl.querySelector("feColorMatrix").setAttribute("values", spec.matrix);
+    svgEl.querySelector(".pdf").setAttribute("values", spec.matrix);
+    svgEl.querySelector(".page").setAttribute("values", spec.matrix);
+    svgEl.querySelector(".media").setAttribute("values", F.inverseMatrix(spec.matrix, spec.photoDim));
+    svgEl.querySelector(".lift").setAttribute("values", F.inverseMatrix(spec.matrix, 1));
 
     if (!styleEl) { styleEl = document.createElement("style"); styleEl.id = "folio-night-style"; }
     // Point at this document explicitly, so a <base href> on the page can't break the reference.
-    const ref = location.href.split("#")[0].replace(/["\\\n]/g, encodeURIComponent) + "#" + FILTER_ID;
+    const base = location.href.split("#")[0].replace(/["\\\n]/g, encodeURIComponent) + "#";
+    const ref = base + FILTER_ID;
     const mix = (a, b, pct) => `color-mix(in srgb, ${a} ${pct}%, ${b})`;
+    const VIEWERS = "#viewerContainer, .pdfViewer, .folio-viewer";
+    // The colour to paint inside the page filter so it comes out as `hex` on screen.
+    const lift = F.inverseMatrix(spec.matrix, 1).split(/\s+/).map(Number);
+    const pre = (hex) => {
+      const c = F.hexToRgb(hex).map((v) => v / 255);
+      const o = [0, 1, 2].map((r) => Math.round(255 * Math.min(1, Math.max(0, lift[r * 5] * c[0] + lift[r * 5 + 1] * c[1] + lift[r * 5 + 2] * c[2] + lift[r * 5 + 4]))));
+      return `rgb(${o.join(" ")})`;
+    };
     styleEl.textContent = `
-html[${ATTR}] {
+html[${ATTR}], html[${PAGE_ATTR}] {
   --folio-page: ${p.page}; --folio-ink: ${p.ink}; --folio-desk: ${p.desk};
   --folio-bg: ${p.bg}; --folio-raise: ${p.raise}; --folio-fg: ${p.fg}; --folio-fg-soft: ${mix(p.fg, p.muted, 70)};
   --folio-muted: ${p.muted}; --folio-rule: ${p.rule}; --folio-accent: ${p.accent};
@@ -174,7 +327,21 @@ html[${ATTR}] {
   --folio-page-shadow: ${p.dark ? "0 0 0 1px rgb(255 255 255 / .05), 0 12px 32px rgb(0 0 0 / .5)" : "0 1px 2px rgb(28 38 32 / .06), 0 8px 28px rgb(28 38 32 / .08)"};
   --folio-loading-filter: ${p.dark ? "invert(1) hue-rotate(180deg)" : "none"};
 }
-html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
+html[${ATTR}] .folio-page { filter: url("${ref}") !important; }
+
+/* Whole-site mode: the page is painted on white and recoloured as one; the window's scrollbar
+   sits outside the filter, so it gets Folio's colours directly. */
+html[${PAGE_ATTR}] {
+  filter: url("${base}folio-page-filter") !important;
+  background-color: #fff !important;
+  scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"};
+}
+html[${PAGE_ATTR}] .folio-media:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
+html[${PAGE_ATTR}] .folio-keep:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-lift-filter") !important; }
+html[${PAGE_ATTR}] * { scrollbar-color: ${pre(p.rule)} ${pre(p.desk)}; }
+html[${PAGE_ATTR}] canvas.folio-photo:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
+html[${PAGE_ATTR}] :is(iframe, frame).folio-media { filter: url("${base}folio-lift-filter") !important; }
+html[${PAGE_ATTR}] :is(${VIEWERS}):not(:is(${VIEWERS}) *) { filter: url("${base}folio-lift-filter") !important; }`;
     ensureInjected();
   }
 
@@ -190,10 +357,15 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
   const thumb = document.createElement("canvas");
   thumb.width = thumb.height = 24;
 
-  function track(c) {
-    c.classList.add("folio-page");
-    if (tracked.has(c) || c.tagName !== "CANVAS") return;
-    const st = { timer: 0, tries: 0, fp: "", overlay: null, mo: null, ro: null };
+  // kind "pdf": a pdf.js page (PDF mode). kind "page": any other big canvas under whole-site
+  // mode, which may be a document drawn on canvas (Google Docs) or a picture, chart or map.
+  function track(c, kind = "pdf") {
+    if (kind === "pdf") c.classList.add("folio-page");
+    if (c.tagName !== "CANVAS") return;
+    const old = tracked.get(c);
+    if (old && old.kind === kind) return;
+    if (old) untrack(c, old);
+    const st = { kind, timer: 0, tries: 0, fp: "", doneFp: "", overlay: null, mo: null, ro: null };
     tracked.set(c, st);
     st.mo = new MutationObserver(() => { syncOverlay(c, st); schedule(c, st, 150); });
     st.mo.observe(c, { attributes: true, attributeFilter: ["width", "height", "style", "hidden"] });
@@ -219,8 +391,8 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
 
   // Wait for pdf.js to finish painting: two identical tiny thumbnails in a row.
   function settle(c, st) {
-    if (!active || !c.isConnected) return;
-    if (!settings.photos) { removeOverlay(st); return; }
+    if (!c.isConnected || !(st.kind === "pdf" ? active : pageOn)) return;
+    if (!settings.photos && st.kind === "pdf") { removeOverlay(st); return; }
     if (c.width < 64 || c.height < 64) { st.timer = setTimeout(() => settle(c, st), 400); return; }
     let fp = "";
     try {
@@ -228,8 +400,8 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
       t.clearRect(0, 0, 24, 24);
       t.drawImage(c, 0, 0, 24, 24);
       fp = Array.prototype.join.call(t.getImageData(0, 0, 24, 24).data, ",");
-    } catch (e) { return; }
-    if (fp === st.fp || ++st.tries > 30) { findPhotos(c, st); return; }
+    } catch (e) { if (st.kind === "page") setCanvasKind(c, st, null); return; }
+    if (fp === st.fp || ++st.tries > 30) { st.doneFp = fp; findPhotos(c, st); return; }
     st.fp = fp;
     st.timer = setTimeout(() => settle(c, st), 300);
   }
@@ -244,12 +416,31 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
       const ctx = scratch.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(c, 0, 0, W, H);
       data = ctx.getImageData(0, 0, W, H).data;
-    } catch (e) { return; }
+    } catch (e) { if (st.kind === "page") setCanvasKind(c, st, null); return; }
+    if (st.kind === "page" && !setCanvasKind(c, st, paperShare(data))) { scratch.width = scratch.height = 0; return; }
+    if (!settings.photos) { removeOverlay(st); scratch.width = scratch.height = 0; return; }
     const cssW = c.getBoundingClientRect().width || W;
     const T = Math.max(12, Math.round(24 * W / cssW));       // ~24 CSS px tiles
     const boxes = photoBoxes(data, W, H, T).map((b) => b.map((v) => Math.round(v / shrink)));
     scratch.width = scratch.height = 0;
     drawOverlay(c, st, boxes);
+  }
+
+  // Whole-site mode: is this canvas a page of a document (mostly paper, so it should be
+  // recoloured like text) or a picture (keep its colours)? Returns true for a document.
+  // share is null when the canvas can't be read (it holds pictures from another site).
+  function setCanvasKind(c, st, share) {
+    const doc = share === null ? c.matches(".kix-canvas-tile-content") || c.offsetWidth * c.offsetHeight > innerWidth * innerHeight * 0.3 : share > 0.45;
+    c.classList.toggle("folio-media", !doc);
+    if (!doc) removeOverlay(st);
+    return doc;
+  }
+
+  function paperShare(d) {
+    let n = 0, paper = 0;
+    const step = Math.max(4, Math.floor(d.length / 4 / 20000)) * 4;
+    for (let i = 0; i < d.length; i += step) { n++; if (kind(d, i) === 0) paper++; }
+    return n ? paper / n : 0;
   }
 
   // Pixel kinds: paper (light and nearly grey), colour (clearly coloured), mid (greys), dark (ink).
@@ -375,8 +566,4 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }`;
     ov.style.transformOrigin = cs.transformOrigin;
   }
 
-  // Settings changes for the "keep photos" switch arrive through apply(); re-run every page then.
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.photos && active) for (const [c, st] of tracked) schedule(c, st, 0);
-  });
 })();

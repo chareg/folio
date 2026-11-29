@@ -36,13 +36,64 @@ const PORTAL = `<!doctype html><html><head><title>Portal</title><style>
 </style></head><body><header>Sample portal (test page)</header><main>
 <iframe src="/web/viewer.html?file=/colours.pdf#zoom=page-width"></iframe></main></body></html>`;
 
+// A made-up website for whole-site mode: a fixed header, text, a photo, a small icon, a
+// background-image banner and the pdf.js viewer in an iframe.
+const PHOTO_JS = `function photo(w, h) { const p = document.createElement("canvas"); p.width = w; p.height = h; const c = p.getContext("2d");
+  const g = c.createLinearGradient(0, 0, w, h); g.addColorStop(0, "#ff7a59"); g.addColorStop(.5, "#ffd166"); g.addColorStop(1, "#3a86ff");
+  c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = "#2b9348"; c.beginPath(); c.arc(w * .7, h * 1.05, h * .6, 0, 7); c.fill(); return p; }`;
+const SITE = `<!doctype html><html><head><title>Site</title><style>
+  body { font: 15px/1.5 system-ui; margin: 0; background: #ffffff; color: #1f2328 }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 48px; background: #0b5394; color: #fff; display: flex; align-items: center; padding: 0 20px; gap: 10px; z-index: 5 }
+  main { padding: 72px 24px 24px; max-width: 900px } .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 12px 16px; background: #f6f8fa }
+  #banner { height: 120px; border-radius: 8px; background-size: cover } iframe { width: 100%; height: 600px; border: 1px solid #ccc }
+  #icon { width: 20px; height: 20px }
+</style></head><body><header><img id="icon"><b>Sample site (test page)</b></header><main>
+<h1>Whole-site mode</h1><p>Plain text on a white page should turn into Folio's soft ink on a dark page. <a href="#">A link.</a></p>
+<div class="card">A light grey card with a border.</div>
+<p><img id="photo" width="360" height="180"></p><div id="banner"></div>
+<p>The viewer below is pdf.js in an iframe:</p><iframe src="/web/viewer.html?file=/colours.pdf#zoom=page-width"></iframe>
+<div style="height: 1200px"></div></main>
+<script>${PHOTO_JS}
+  document.getElementById("photo").src = photo(360, 180).toDataURL();
+  document.getElementById("banner").style.backgroundImage = "url(" + photo(800, 120).toDataURL() + ")";
+  const i = document.createElement("canvas"); i.width = i.height = 20; const x = i.getContext("2d"); x.fillStyle = "#1f2328"; x.fillRect(4, 4, 12, 12);
+  document.getElementById("icon").src = i.toDataURL();
+</script></body></html>`;
+// A stand-in for an editor that draws its document on canvas, using Google Docs' class names
+// (kix-*). The page is a canvas tile with text and a photo, with the caret and selection as DOM.
+const DOCS = `<!doctype html><html><head><title>Doc</title><style>
+  body { margin: 0; font: 14px Arial; background: #f9fbfd }
+  .docs-toolbar { height: 40px; background: #edf2fa; display: flex; align-items: center; padding: 0 12px; gap: 8px; border-bottom: 1px solid #c7c7c7 }
+  .docs-toolbar button { border: 0; background: transparent; padding: 4px 8px; border-radius: 4px; color: #444746 } .docs-toolbar button:hover { background: #dde3ea }
+  .kix-appview-editor { position: absolute; top: 41px; bottom: 0; left: 0; right: 0; overflow: auto; background: #f9fbfd }
+  .kix-page-paginated { position: relative; width: 816px; height: 1056px; margin: 20px auto; background: #fff; box-shadow: 0 1px 3px rgb(60 64 67 / .3) }
+  .kix-canvas-tile-content { position: absolute; left: 0; top: 0; width: 816px; height: 1056px }
+  .kix-cursor-caret { position: absolute; left: 300px; top: 118px; height: 20px; border-left: 2px solid #000 }
+  .kix-canvas-tile-selection { position: absolute; left: 96px; top: 150px; width: 260px; height: 22px; background: rgb(51 103 214 / .3) }
+</style></head><body>
+<div class="docs-toolbar"><button>File</button><button>Edit</button><button>View</button><button>Insert</button><button>Format</button></div>
+<div class="kix-appview-editor"><div class="kix-page-paginated"><canvas class="kix-canvas-tile-content" width="816" height="1056"></canvas>
+<div class="kix-cursor-caret"></div><div class="kix-canvas-tile-selection"></div></div></div>
+<script>${PHOTO_JS}
+  const c = document.querySelector("canvas").getContext("2d");
+  c.fillStyle = "#fff"; c.fillRect(0, 0, 816, 1056); c.fillStyle = "#202124";
+  c.font = "bold 26px Arial"; c.fillText("Canvas document", 96, 110);
+  c.font = "15px Arial";
+  for (let k = 0; k < 6; k++) c.fillText("Body text drawn on a canvas, like Google Docs does. Line " + (k + 1) + ".", 96, 166 + k * 24);
+  c.fillStyle = "#c5221f"; c.fillText("Red text stays red.", 96, 166 + 6 * 24);
+  c.drawImage(photo(400, 200), 96, 340);
+</script></body></html>`;
+const DARK = `<!doctype html><html><head><title>Dark</title><style>body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px system-ui; padding: 40px }</style></head>
+<body><h1>Already dark</h1><p>This site has its own dark look.</p></body></html>`;
+
 function serve() {
   const types = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css",
     ".pdf": "application/pdf", ".svg": "image/svg+xml", ".png": "image/png", ".gif": "image/gif", ".ftl": "text/plain",
     ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream", ".ttf": "font/ttf" };
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
-    if (url === "/" || url === "/portal.html") { res.writeHead(200, { "content-type": "text/html" }); return res.end(PORTAL); }
+    const pages = { "/": PORTAL, "/portal.html": PORTAL, "/site.html": SITE, "/docs.html": DOCS, "/dark.html": DARK };
+    if (pages[url]) { res.writeHead(200, { "content-type": "text/html" }); return res.end(pages[url]); }
     const file = url === "/colours.pdf" ? path.join(__dirname, "fixtures", "colours.pdf") : path.join(PDFJS, path.normalize(url));
     if (!file.startsWith(PDFJS) && !file.endsWith("colours.pdf")) { res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, buf) => {
@@ -182,6 +233,86 @@ function serve() {
     assert.match(await pop.textContent("#status"), /Theming the PDF viewer in Night/);
     if (SHOTS) await pop.screenshot({ path: path.join(SHOTS, "popup.png") });
     await pop.close();
+  });
+  // ---- whole-site mode
+  // Colour of a screen pixel at CSS point (x, y) of the page, as the user sees it.
+  const screenAt = async (x, y) => {
+    const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, scale: "css" });
+    return page.evaluate(async (b64) => {
+      const img = new Image(); img.src = "data:image/png;base64," + b64; await img.decode();
+      const c = document.createElement("canvas"); c.width = c.height = 1; const x = c.getContext("2d"); x.drawImage(img, 0, 0);
+      return Array.from(x.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    }, png.toString("base64"));
+  };
+  const centre = (sel, fx = 0.5, fy = 0.5, frame = page) => frame.evaluate(([sel, fx, fy]) => {
+    const b = document.querySelector(sel).getBoundingClientRect(); return [b.left + b.width * fx, b.top + b.height * fy];
+  }, [sel, fx, fy]);
+  const warm = ([r, g, b]) => assert.ok(r > 150 && r > b + 60, `rgb(${r},${g},${b}) should stay warm`);
+
+  await step("whole-site mode is off until switched on for the site", async () => {
+    await page.goto(base + "/site.html");
+    await page.waitForTimeout(800);
+    assert.equal(await page.evaluate(() => document.documentElement.hasAttribute("data-folio-page")), false);
+    near(await screenAt(600, 300), "#ffffff", 3);
+  });
+  await step("whole site: page turns Folio night, header stays in place", async () => {
+    await settings({ whole: { "127.0.0.1": true } });
+    await page.waitForTimeout(800);
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-folio-page")), "night");
+    near(await screenAt(600, 300), "#201c29");
+    await page.evaluate(() => scrollTo(0, 400));
+    await page.waitForTimeout(200);
+    const top = await page.evaluate(() => document.querySelector("header").getBoundingClientRect().top);
+    assert.equal(top, 0, "fixed header still fixed");
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.waitForTimeout(200);
+  });
+  await step("whole site: photo and background banner keep colours, the small icon flips", async () => {
+    warm(await screenAt(...await centre("#photo", 0.2, 0.3)));
+    warm(await screenAt(...await centre("#banner", 0.1, 0.3)));
+    const cls = await page.evaluate(() => ({ icon: document.getElementById("icon").classList.contains("folio-media"),
+      photo: document.getElementById("photo").classList.contains("folio-media") }));
+    assert.deepEqual(cls, { icon: false, photo: true });
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "site.png") });
+  });
+  await step("whole site: the pdf.js iframe keeps its own PDF treatment (no double recolour)", async () => {
+    await page.evaluate(() => document.querySelector("iframe").scrollIntoView());
+    await page.waitForTimeout(2500);
+    const f = viewer();
+    await f.waitForSelector("canvas.folio-photo", { timeout: 15000 });
+    const s = await f.evaluate(() => ({ pdf: document.documentElement.getAttribute("data-folio-night"), page: document.documentElement.hasAttribute("data-folio-page") }));
+    assert.deepEqual(s, { pdf: "night", page: false });
+    const box = await (await page.$("iframe")).boundingBox();
+    const [x, y] = await centre('.page[data-page-number="1"] canvas', 0.04, 0.5, f);
+    near(await screenAt(box.x + x, box.y + y), "#201c29");
+    const [px, py] = await centre('.page[data-page-number="1"] canvas', 0.25, 0.42, f);
+    warm(await screenAt(box.x + px, box.y + py));
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "site-pdf.png") });
+  });
+  await step("canvas document (Google Docs style): page dark, text light, photo kept, caret visible", async () => {
+    await page.goto(base + "/docs.html");
+    await page.waitForSelector("canvas.folio-photo", { timeout: 10000 });
+    await page.waitForTimeout(300);
+    const cls = await page.evaluate(() => document.querySelector(".kix-canvas-tile-content").classList.contains("folio-media"));
+    assert.equal(cls, false, "the document canvas is recoloured, not kept");
+    near(await screenAt(...await centre(".kix-canvas-tile-content", 0.06, 0.75)), "#201c29");
+    warm(await screenAt(...await centre(".kix-canvas-tile-content", 0.2, 0.4)));
+    const caret = await screenAt(...await centre(".kix-cursor-caret"));
+    assert.ok(caret.every((v) => v > 180), `caret rgb(${caret}) should be light`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "docs.png") });
+  });
+  await step("canvas document: typing a new picture in is picked up", async () => {
+    await page.evaluate(() => { const c = document.querySelector("canvas").getContext("2d"); c.drawImage(photo(300, 150), 96, 620); });
+    await page.waitForTimeout(3500);
+    warm(await screenAt(...await centre(".kix-canvas-tile-content", 0.2, 0.65)));
+  });
+  await step("a site that is already dark is left alone", async () => {
+    await settings({ whole: { "127.0.0.1": true } });
+    await page.goto(base + "/dark.html");
+    await page.waitForTimeout(1200);
+    assert.equal(await page.evaluate(() => document.documentElement.hasAttribute("data-folio-page")), false);
+    near(await screenAt(500, 400), "#0d1117", 3);
+    await settings({ whole: {} });
   });
   await step("no page errors", async () => assert.deepEqual(errors, []));
 

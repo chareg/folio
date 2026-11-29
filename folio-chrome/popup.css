@@ -32,7 +32,9 @@ header { display: flex; align-items: baseline; gap: 9px; margin: 0 2px 12px; }
 section { margin-bottom: 12px; }
 h2 { margin: 0 2px 7px; font: 600 11px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 
-.site { display: flex; align-items: center; gap: 12px; padding: 13px 14px; }
+.site { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 13px 14px 2px; }
+.site .whole { flex-basis: 100%; border-top: 1px solid var(--rule); }
+.site .whole.off { opacity: .45; pointer-events: none; }
 .site-text { flex: 1; min-width: 0; }
 .host {
   font-family: var(--serif); font-style: italic; font-size: 18px; line-height: 1.2;

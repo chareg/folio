@@ -27,11 +27,13 @@
     }
   };
 
-  const DEFAULTS = { everywhere: true, palette: "night", photos: true, sites: {} };
+  // sites: per-site on/off overrides. whole: sites where the whole page is themed, not just PDFs.
+  const DEFAULTS = { everywhere: true, palette: "night", photos: true, sites: {}, whole: {} };
 
   function withDefaults(s) {
     const out = Object.assign({}, DEFAULTS, s || {});
     out.sites = Object.assign({}, (s && s.sites) || {});
+    out.whole = Object.assign({}, (s && s.whole) || {});
     if (!PALETTES[out.palette]) out.palette = DEFAULTS.palette;
     return out;
   }
@@ -86,5 +88,26 @@
     return { table: table.join(" "), matrix: rows.join("  "), photoDim: p.dark ? 0.86 : 1 };
   }
 
-  root.FolioPalettes = { PALETTES, DEFAULTS, withDefaults, isOn, hostOf, hexToRgb, filterSpec };
+  // The filter that undoes a colour matrix (and dims by `dim`), for photos, videos and iframes
+  // inside a page that whole-site mode recolours: page(undo(x)) = dim * x, as far as 0..1 allows.
+  function inverseMatrix(values, dim) {
+    const v = String(values).trim().split(/\s+/).map(Number);
+    const A = [0, 1, 2].map((r) => v.slice(r * 5, r * 5 + 3));
+    const b = [v[4], v[9], v[14]];
+    const [a, bb, c] = A[0], [d, e, f] = A[1], [g, h, i] = A[2];
+    const det = a * (e * i - f * h) - bb * (d * i - f * g) + c * (d * h - e * g);
+    const inv = [
+      [(e * i - f * h) / det, (c * h - bb * i) / det, (bb * f - c * e) / det],
+      [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+      [(d * h - e * g) / det, (bb * g - a * h) / det, (a * e - bb * d) / det]
+    ];
+    const rows = inv.map((row) => {
+      const off = -(row[0] * b[0] + row[1] * b[1] + row[2] * b[2]);
+      return row.map((x) => (x * dim).toFixed(5)).join(" ") + " 0 " + off.toFixed(5);
+    });
+    rows.push("0 0 0 1 0");
+    return rows.join("  ");
+  }
+
+  root.FolioPalettes = { PALETTES, DEFAULTS, withDefaults, isOn, hostOf, hexToRgb, filterSpec, inverseMatrix };
 })(typeof self !== "undefined" ? self : this);

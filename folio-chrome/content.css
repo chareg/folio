@@ -77,7 +77,7 @@ html[data-folio-night] .thumbnail .thumbnailImage { background-color: var(--foli
 
 /* The canvases themselves get Folio's recolouring filter; its rule is written by the script
  * (the filter has to point at this exact document, even on pages with a <base href>). */
-html[data-folio-night] canvas.folio-photo {
+html:is([data-folio-night], [data-folio-page]) canvas.folio-photo {
   position: absolute !important;
   pointer-events: none !important;
   margin: 0 !important;

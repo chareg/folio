@@ -16,6 +16,8 @@ To update, replace the folder's files and click the reload arrow on the extensio
 ## Using it
 
 - **This site** switch: turns Folio on or off for the site in the current tab. One switch covers every viewer on that site, including viewers in iframes.
+- **Theme the whole site**: turns the site's own pages into Folio's colours too, not just the PDFs. Turn it on for each site you want. Photos, videos and big pictures keep their colours, and bars or buttons that are already dark keep theirs. Pages that already have a dark look are left alone. pdf.js viewers inside the site keep their PDF treatment, so nothing gets recoloured twice.
+- **Google Docs** (and other editors that draw the document on a canvas): with "Theme the whole site" on for docs.google.com, the page turns dark, the text turns light, and pictures in the document keep their colours. This is re-checked every couple of seconds while you type.
 - **Mood**: Night (Folio's plum night), Midnight (deeper, for very dark rooms), or Mist (Folio's soft sage paper).
 - **Keep photos in colour**: pictures and logos keep their original colours (a little dimmed at night) instead of being flipped.
 - **On for every site**: when it's off, Folio only runs on the sites you switch on.
@@ -29,6 +31,12 @@ To update, replace the folder's files and click the reload arrow on the extensio
 - pdf.js's toolbar, sidebar and menus are themed through pdf.js's own CSS variables.
 
 The extension only reads pixels to find photos. It never reads page text, never sends anything anywhere, and only stores your settings in Chrome sync storage. Chrome's built-in PDF viewer isn't pdf.js and can't be changed by extensions.
+
+### Whole-site mode
+
+The whole page gets Folio's paper/ink mapping as one filter. Photos, videos, iframes and big background pictures get the exact opposite filter, so they come out in their own colours, a little dimmed at night. Small images (under 64 px) are treated as icons and flip along with the text. A large canvas is checked to see if it's mostly paper: if it is, it's a document, so it's recoloured and its pictures are laid back on top in colour. If it isn't, it's a picture, so it keeps its colours.
+
+To update an unpacked copy, unzip the new version over the old folder, then click the reload arrow on Folio's card in `chrome://extensions` and refresh your open tabs.
 
 ## Test
 
