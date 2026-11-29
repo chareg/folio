@@ -76,7 +76,7 @@ const DOCS = `<!doctype html><html><head><title>Doc</title><style>
 <div class="kix-cursor-caret"></div><div class="kix-canvas-tile-selection"></div></div></div>
 <script>${PHOTO_JS}
   const c = document.querySelector("canvas").getContext("2d");
-  c.fillStyle = "#fff"; c.fillRect(0, 0, 816, 1056); c.fillStyle = "#202124";
+  c.fillStyle = "#202124";   // like Docs: text on a see-through canvas over the white page
   c.font = "bold 26px Arial"; c.fillText("Canvas document", 96, 110);
   c.font = "15px Arial";
   for (let k = 0; k < 6; k++) c.fillText("Body text drawn on a canvas, like Google Docs does. Line " + (k + 1) + ".", 96, 166 + k * 24);
@@ -289,7 +289,7 @@ function serve() {
     warm(await screenAt(box.x + px, box.y + py));
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "site-pdf.png") });
   });
-  await step("canvas document (Google Docs style): page dark, text light, photo kept, caret visible", async () => {
+  await step("canvas document (Google Docs style, see-through canvas): page dark, text light, photo kept, caret visible", async () => {
     await page.goto(base + "/docs.html");
     await page.waitForSelector("canvas.folio-photo", { timeout: 10000 });
     await page.waitForTimeout(300);
@@ -297,6 +297,14 @@ function serve() {
     assert.equal(cls, false, "the document canvas is recoloured, not kept");
     near(await screenAt(...await centre(".kix-canvas-tile-content", 0.06, 0.75)), "#201c29");
     warm(await screenAt(...await centre(".kix-canvas-tile-content", 0.2, 0.4)));
+    // the heading's ink (black on the canvas) must come out light
+    const ink = await page.evaluate(() => {
+      const c = document.querySelector("canvas"), d = c.getContext("2d").getImageData(96, 84, 230, 34).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 250 && d[i] < 60) { const p = i / 4; return [96 + p % 230, 84 + Math.floor(p / 230)]; }
+    });
+    const box = await page.evaluate(() => { const b = document.querySelector("canvas").getBoundingClientRect(); return [b.left, b.top]; });
+    const inkPx = await screenAt(box[0] + ink[0] + 0.5, box[1] + ink[1] + 0.5);
+    assert.ok(inkPx.every((v) => v > 150), `black text shows as rgb(${inkPx}), should be light`);
     const caret = await screenAt(...await centre(".kix-cursor-caret"));
     assert.ok(caret.every((v) => v > 180), `caret rgb(${caret}) should be light`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "docs.png") });

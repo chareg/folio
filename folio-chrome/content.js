@@ -430,7 +430,8 @@ html[${PAGE_ATTR}] :is(${VIEWERS}):not(:is(${VIEWERS}) *) { filter: url("${base}
   // recoloured like text) or a picture (keep its colours)? Returns true for a document.
   // share is null when the canvas can't be read (it holds pictures from another site).
   function setCanvasKind(c, st, share) {
-    const doc = share === null ? c.matches(".kix-canvas-tile-content") || c.offsetWidth * c.offsetHeight > innerWidth * innerHeight * 0.3 : share > 0.45;
+    // Google Docs' page tiles are always document pages, whatever is drawn on them.
+    const doc = c.matches(".kix-canvas-tile-content") ? true : share === null ? c.offsetWidth * c.offsetHeight > innerWidth * innerHeight * 0.3 : share > 0.45;
     c.classList.toggle("folio-media", !doc);
     if (!doc) removeOverlay(st);
     return doc;
@@ -445,6 +446,7 @@ html[${PAGE_ATTR}] :is(${VIEWERS}):not(:is(${VIEWERS}) *) { filter: url("${base}
 
   // Pixel kinds: paper (light and nearly grey), colour (clearly coloured), mid (greys), dark (ink).
   function kind(d, i) {
+    if (d[i + 3] < 128) return 0;      // see-through: the paper behind shows (Google Docs draws text on a clear canvas)
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const max = r > g ? (r > b ? r : b) : (g > b ? g : b);
     const min = r < g ? (r < b ? r : b) : (g < b ? g : b);
