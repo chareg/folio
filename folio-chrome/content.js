@@ -13,7 +13,10 @@
 // as one GPU filter, then undoes it on photos, video, big canvases and iframes, so they keep
 // their own colours. Pages that are already dark are left alone. pdf.js viewers inside such a
 // page are lifted out of the page filter and keep their own PDF treatment, so nothing is
-// recoloured twice. An iframe themes itself, so its parent lifts the filter off it.
+// recoloured twice. Frames: only one document ever recolours a given pixel. A frame asks its
+// parent whether the parent's filter already covers it; if so it doesn't add its own (it only
+// keeps its photos and dark bars, and a pdf.js viewer or an already-dark frame lifts the parent's
+// filter off itself). Otherwise it themes itself.
 //
 // It never reads text, never sends page content anywhere, and stores nothing but settings.
 (() => {
@@ -178,7 +181,8 @@
     // Split ancestors are recoloured by hand (see updateSplit); never treat them as pictures or bars.
     if (splitEls.has(el)) { el.classList.remove("folio-media", "folio-keep"); return; }
     let keep = false;
-    if (tag === "VIDEO" || tag === "IFRAME" || tag === "EMBED" || tag === "OBJECT" || tag === "FRAME") keep = true;
+    if (tag === "IFRAME" || tag === "FRAME") return;   // frames sort themselves out (see the frame handshake)
+    if (tag === "VIDEO" || tag === "EMBED" || tag === "OBJECT") keep = true;
     else if (tag === "CANVAS") {
       if (el.classList.contains("folio-photo") || el.classList.contains("folio-page") || el.closest(".pdfViewer, #viewerContainer, .folio-viewer, .canvasWrapper")) return;
       if (bigEnough(el)) track(el, "page");
@@ -276,6 +280,11 @@
 
   function updateSplit() {
     if (!pageOn || !document.body) return;
+    if (liftedSelf || parentCovers) {
+      if (splitEls.size) clearSplit();
+      docEl.setAttribute("data-folio-target", liftedSelf ? "lifted" : "covered");
+      return;
+    }
     const scrollers = findScrollers();
     const next = new Set();
     for (const sc of scrollers) for (let e = sc; e && e.nodeType === 1; e = e.parentElement) next.add(e);
@@ -286,7 +295,8 @@
       for (const c of e.children) c.classList.remove("folio-paint");
     }
     splitEls = next;
-    docEl.setAttribute("data-folio-target", next.size ? "split" : "html");
+    const target = next.size ? "split" : "html";
+    if (docEl.getAttribute("data-folio-target") !== target) { docEl.setAttribute("data-folio-target", target); setTimeout(answerChildren, 0); }
     for (const e of next) {
       if (!origBg.has(e)) origBg.set(e, getComputedStyle(e).backgroundColor);
       e.classList.add("folio-split");
@@ -307,23 +317,75 @@
     docEl.removeAttribute("data-folio-target");
   }
 
+  // ---------------------------------------------------------------- frames
+  //
+  // A filter on a document also recolours every frame inside it. So a frame asks its parent
+  // "do you cover me?" and only themes itself when the answer is no (or nobody answers).
+
+  const MSG = "folio-night-v1";
+  const isTop = window.top === window;
+  let parentCovers = isTop ? false : null;   // null: not asked yet / waiting
+  let liftedSelf = false;
+  let asked = false;
+  const children = new Map();                 // child window -> its frame element
+
+  function askParent() {
+    if (asked) return;
+    asked = true;
+    try { window.parent.postMessage({ folio: MSG, type: "hello" }, "*"); } catch (e) { /* no parent */ }
+    // No answer: the parent isn't themed by Folio (or can't hear us), so we theme ourselves.
+    setTimeout(() => { if (parentCovers === null) { parentCovers = false; apply(); } }, 700);
+  }
+
+  window.addEventListener("message", (e) => {
+    const d = e.data;
+    if (!d || d.folio !== MSG) return;
+    if (d.type === "hello") {
+      for (const f of document.querySelectorAll("iframe, frame")) {
+        if (f.contentWindow === e.source) { children.set(e.source, f); answerChild(e.source, f); break; }
+      }
+    } else if (d.type === "cover" && e.source === window.parent && !isTop) {
+      if (parentCovers === !!d.covered) return;
+      parentCovers = !!d.covered;
+      apply();
+    }
+  });
+
+  // We cover a child frame when our page filter is on over it (not inside a part we lift off).
+  function answerChild(win, frame) {
+    if (!settings) return;   // we'll answer once our settings arrive (apply calls answerChildren)
+    const covered = pageOn && !liftedSelf && (parentCovers || docEl.getAttribute("data-folio-target") === "html" || !!frame.closest(".folio-paint")) &&
+      !frame.closest("#viewerContainer, .pdfViewer, .folio-viewer, .folio-keep, .folio-media");
+    try { win.postMessage({ folio: MSG, type: "cover", covered }, "*"); } catch (e) { /* frame gone */ }
+  }
+
+  function answerChildren() {
+    for (const [win, f] of children) { if (f.isConnected) answerChild(win, f); else children.delete(win); }
+  }
+
   // ---------------------------------------------------------------- switching on and off
 
   function apply() {
     if (!settings) return;
     const on = F.isOn(settings, host);
     const wantPdf = found && on;
-    // A full pdf.js viewer document gets the PDF treatment instead of the page filter.
-    const wantPage = on && !!settings.whole[host] && !alreadyDark && !(found && isViewerDoc());
+    const whole = on && !!settings.whole[host];
+    if (whole && parentCovers === null) { askParent(); if (parentCovers === null) return; }
+    // A full pdf.js viewer document gets the PDF treatment instead of the page filter. Inside a
+    // frame the parent's filter covers, it (and an already-dark frame) lifts that filter off.
+    const lifted = whole && parentCovers === true && ((found && isViewerDoc()) || alreadyDark);
+    const wantPage = lifted || (whole && !alreadyDark && !(found && isViewerDoc()));
     if (found || settings.whole[host]) {
       try { chrome.runtime.sendMessage({ type: "folio-state", on: wantPdf || wantPage || (on && !found && !!settings.whole[host]), host, found }); } catch (e) { /* extension reloaded */ }
     }
     if (!wantPdf && active) switchOffPdf();
     if (!wantPage && pageOn) switchOffPage();
-    if (!wantPdf && !wantPage) { removeInjected(); return; }
+    if (!wantPdf && !wantPage) { removeInjected(); answerChildren(); return; }
     writeStyle();
-    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; docEl.setAttribute(PAGE_ATTR, settings.palette); updateSplit(); }
-    if (pageOn) docEl.setAttribute(PAGE_ATTR, settings.palette);
+    liftedSelf = lifted;
+    if (wantPage && !pageOn) { pageOn = true; mediaScanned = false; docEl.setAttribute(PAGE_ATTR, settings.palette); }
+    if (pageOn) { docEl.setAttribute(PAGE_ATTR, settings.palette); updateSplit(); }
+    answerChildren();
     if (wantPdf) {
       active = true;
       docEl.setAttribute(ATTR, settings.palette);
@@ -389,7 +451,7 @@
     const mix = (a, b, pct) => `color-mix(in srgb, ${a} ${pct}%, ${b})`;
     const VIEWERS = "#viewerContainer, .pdfViewer, .folio-viewer";
     // "Under the page filter": the whole page, or inside a filtered child when the filter is split.
-    const CTX = `:is(html[${PAGE_ATTR}]:not([data-folio-target="split"]), html[${PAGE_ATTR}] .folio-paint)`;
+    const CTX = `:is(html[${PAGE_ATTR}]:is([data-folio-target="html"], [data-folio-target="covered"]), html[${PAGE_ATTR}] .folio-paint)`;
     // The colour to paint inside the page filter so it comes out as `hex` on screen.
     const lift = F.inverseMatrix(spec.matrix, 1).split(/\s+/).map(Number);
     const pre = (hex) => {
@@ -416,7 +478,7 @@ html[${ATTR}] .folio-page { filter: url("${ref}") !important; }
 /* Whole-site mode: the page is painted on white and recoloured as one; the window's scrollbar
    sits outside the filter, so it gets Folio's colours directly. */
 html[${PAGE_ATTR}] { scrollbar-color: ${p.dark ? `${p.rule} ${p.desk}` : "auto"}; }
-html[${PAGE_ATTR}]:not([data-folio-target="split"]) {
+html[${PAGE_ATTR}][data-folio-target="html"] {
   filter: url("${base}folio-page-filter") !important;
   background-color: #fff !important;
 }
@@ -427,7 +489,7 @@ ${CTX} * { scrollbar-color: ${pre(p.rule)} ${pre(p.desk)}; }
 ${CTX} .folio-media:not(.folio-paint):not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
 ${CTX} .folio-keep:not(.folio-paint):not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-lift-filter") !important; }
 ${CTX} canvas.folio-photo:not(:is(${VIEWERS}, .folio-keep) *) { filter: url("${base}folio-media-filter") !important; }
-${CTX} :is(iframe, frame).folio-media:not(.folio-paint) { filter: url("${base}folio-lift-filter") !important; }
+html[${PAGE_ATTR}][data-folio-target="lifted"] { filter: url("${base}folio-lift-filter") !important; }
 ${CTX} :is(${VIEWERS}):not(.folio-paint):not(:is(${VIEWERS}) *) { filter: url("${base}folio-lift-filter") !important; }`;
     ensureInjected();
   }

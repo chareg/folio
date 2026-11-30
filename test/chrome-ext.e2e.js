@@ -83,6 +83,14 @@ const DOCS = `<!doctype html><html><head><title>Doc</title><style>
   c.fillStyle = "#c5221f"; c.fillText("Red text stays red.", 96, 166 + 6 * 24);
   c.drawImage(photo(400, 200), 96, 340);
 </script></body></html>`;
+// A portal that shows its pages inside an iframe (common in older web apps), with the pdf.js
+// viewer in a further iframe inside that.
+const SHELL = `<!doctype html><html><head><title>Shell</title><style>body { margin: 0; background: #fff; font: 14px system-ui }
+  nav { height: 40px; background: #f3f4f6; border-bottom: 1px solid #ddd } iframe { display: block; width: 100%; height: 860px; border: 0 }</style></head>
+<body><nav></nav><iframe src="/site.html"></iframe></body></html>`;
+const WRITTEN = `<!doctype html><html><head><style>body { margin: 0; background: #fff } iframe { width: 100%; height: 800px; border: 0 }</style></head>
+<body><iframe id="f"></iframe><script>const d = document.getElementById("f").contentDocument; d.open();
+d.write('<!doctype html><html><head><style>body { margin: 0; background: #fff; color: #222; font: 15px system-ui; padding: 20px }</style></head><body><h1>Written in</h1><p>Text.</p></body></html>'); d.close();</script></body></html>`;
 const DARK = `<!doctype html><html><head><title>Dark</title><style>body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px system-ui; padding: 40px }</style></head>
 <body><h1>Already dark</h1><p>This site has its own dark look.</p></body></html>`;
 
@@ -92,7 +100,7 @@ function serve() {
     ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream", ".ttf": "font/ttf" };
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
-    const pages = { "/": PORTAL, "/portal.html": PORTAL, "/site.html": SITE, "/docs.html": DOCS, "/dark.html": DARK };
+    const pages = { "/": PORTAL, "/portal.html": PORTAL, "/site.html": SITE, "/docs.html": DOCS, "/dark.html": DARK, "/shell.html": SHELL, "/written.html": WRITTEN };
     if (pages[url]) { res.writeHead(200, { "content-type": "text/html" }); return res.end(pages[url]); }
     const file = url === "/colours.pdf" ? path.join(__dirname, "fixtures", "colours.pdf") : path.join(PDFJS, path.normalize(url));
     if (!file.startsWith(PDFJS) && !file.endsWith("colours.pdf")) { res.writeHead(403); return res.end(); }
@@ -247,6 +255,7 @@ function serve() {
   const centre = (sel, fx = 0.5, fy = 0.5, frame = page) => frame.evaluate(([sel, fx, fy]) => {
     const b = document.querySelector(sel).getBoundingClientRect(); return [b.left + b.width * fx, b.top + b.height * fy];
   }, [sel, fx, fy]);
+  const F_NIGHT_NAV = "#282433";   // #f3f4f6 through the Night filter (checked loosely)
   const warm = ([r, g, b]) => assert.ok(r > 150 && r > b + 60, `rgb(${r},${g},${b}) should stay warm`);
 
   await step("whole-site mode is off until switched on for the site", async () => {
@@ -280,14 +289,38 @@ function serve() {
     await page.waitForTimeout(2500);
     const f = viewer();
     await f.waitForSelector("canvas.folio-photo", { timeout: 15000 });
-    const s = await f.evaluate(() => ({ pdf: document.documentElement.getAttribute("data-folio-night"), page: document.documentElement.hasAttribute("data-folio-page") }));
-    assert.deepEqual(s, { pdf: "night", page: false });
+    const s = await f.evaluate(() => ({ pdf: document.documentElement.getAttribute("data-folio-night"), target: document.documentElement.getAttribute("data-folio-target") }));
+    assert.deepEqual(s, { pdf: "night", target: "lifted" });   // it lifts the page's filter off itself
     const box = await (await page.$("iframe")).boundingBox();
     const [x, y] = await centre('.page[data-page-number="1"] canvas', 0.04, 0.5, f);
     near(await screenAt(box.x + x, box.y + y), "#201c29");
     const [px, py] = await centre('.page[data-page-number="1"] canvas', 0.25, 0.42, f);
     warm(await screenAt(box.x + px, box.y + py));
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "site-pdf.png") });
+  });
+  await step("site inside an iframe: recoloured once, not twice (no washed-out lavender)", async () => {
+    await page.goto(base + "/shell.html");
+    await page.waitForTimeout(2500);
+    const site = page.frames().find((f) => f.url().endsWith("/site.html"));
+    const roles = { shell: await page.evaluate(() => document.documentElement.getAttribute("data-folio-target")),
+      site: await site.evaluate(() => document.documentElement.getAttribute("data-folio-target")) };
+    assert.deepEqual(roles, { shell: "html", site: "covered" });
+    near(await screenAt(600, 140), "#201c29");            // the framed page's white paper
+    near(await screenAt(600, 20), F_NIGHT_NAV, 18);         // the shell's light grey nav, recoloured once
+    const iframeTop = (await (await page.$("iframe")).boundingBox()).y;
+    await site.evaluate(() => document.querySelector("iframe").scrollIntoView());
+    await page.waitForTimeout(2500);
+    const v = page.frames().find((f) => f.url().includes("viewer.html"));
+    assert.equal(await v.evaluate(() => document.documentElement.getAttribute("data-folio-target")), "lifted");
+    const vb = await (await site.$("iframe")).boundingBox();
+    const [x, y] = await centre('.page[data-page-number="1"] canvas', 0.04, 0.5, v);
+    near(await screenAt(vb.x + x, vb.y + y), "#201c29");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "shell.png") });
+  });
+  await step("a frame the page writes into itself is recoloured once (was washed-out lavender)", async () => {
+    await page.goto(base + "/written.html");
+    await page.waitForTimeout(2000);
+    near(await screenAt(500, 400), "#201c29");
   });
   await step("canvas document (Google Docs style, see-through canvas): page dark, text light, photo kept, caret visible", async () => {
     await page.goto(base + "/docs.html");
