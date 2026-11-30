@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Folio Night</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="wordmark">Folio<b>.</b></span>
+    <span class="tag">night for PDFs</span>
+  </header>
+
+  <section class="site card">
+    <div class="site-text">
+      <div class="host" id="host">this site</div>
+      <div class="status" id="status">Looking for a PDF viewer…</div>
+    </div>
+    <label class="switch big" title="Folio Night on this site">
+      <input type="checkbox" id="site-on">
+      <span></span>
+    </label>
+    <label class="row whole">
+      <span><b>Theme the whole site</b><small>Every page here in Folio's colours, not just PDFs. Photos and videos keep theirs.</small></span>
+      <span class="switch"><input type="checkbox" id="whole"><span></span></span>
+    </label>
+  </section>
+
+  <section>
+    <h2>Mood</h2>
+    <div class="moods" id="moods"></div>
+  </section>
+
+  <section class="card rows">
+    <label class="row">
+      <span><b>Keep photos in colour</b><small>Pictures and logos aren't flipped into negatives.</small></span>
+      <span class="switch"><input type="checkbox" id="photos"><span></span></span>
+    </label>
+    <label class="row">
+      <span><b>On for every site</b><small>Any page with a pdf.js viewer. Sites you switch off stay off.</small></span>
+      <span class="switch"><input type="checkbox" id="everywhere"><span></span></span>
+    </label>
+  </section>
+
+  <footer><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> switches this site</footer>
+  <script src="palettes.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
